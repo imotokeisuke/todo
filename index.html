@@ -600,6 +600,10 @@
   .tgt-bar>div{height:100%;background:var(--do);}
   .tgt-bar.late>div{background:var(--due);}
   .tgt-bar.done>div{background:var(--accent);}
+  .card-edit-link{margin-left:auto;background:none;border:none;color:var(--accent);font-size:12px;font-weight:700;text-decoration:underline;cursor:pointer;padding:2px 0 2px 10px;font-family:inherit;}
+  .log-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 2px;border-bottom:1px solid var(--line);font-size:13px;}
+  .log-row input{padding:7px 8px;font-size:13px;}
+  .src-row{border:1px solid var(--line);border-radius:12px;padding:10px;margin-top:10px;display:flex;flex-direction:column;gap:8px;background:var(--paper);}
   .quick-row{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;}
   .quick-row .btn{flex:1;min-width:52px;padding:10px 6px;font-size:13px;}
   .quiz-q{background:var(--paper);border:1px solid var(--line);border-radius:var(--radius);padding:16px;margin-bottom:14px;line-height:1.8;font-size:15px;}
@@ -718,16 +722,79 @@ function itemName(itemId){
 function getItem(itemId){
   return appData.items.find(i=>i.id===itemId) || null;
 }
-function isItemVisibleInCharts(itemId){
-  return !appData.settings.hiddenChartItemIds.includes(itemId);
+// TOP画面の各グラフごとに「表示するアイテム」を持つ（非表示にしたIDのリストで保持。新しいアイテムは自動で表示）
+function chartHiddenList(key){
+  const ci = appData.settings.chartItems || {};
+  return Array.isArray(ci[key]) ? ci[key] : [];
 }
-async function toggleChartItemVisibility(itemId){
-  const list = appData.settings.hiddenChartItemIds;
-  const idx = list.indexOf(itemId);
-  if(idx>=0) list.splice(idx,1);
-  else list.push(itemId);
-  await saveData();
-  render();
+function isShownIn(key, itemId){
+  return !chartHiddenList(key).includes(itemId || '__none__');
+}
+const CHART_LABELS = { achievement: '達成度', target: 'TARGET（目標の達成度）', pie: '完了タスクの内訳', bars: 'アイテム別 進捗' };
+// 汎用：アイテムをチェックで選ぶ画面。opt = { title, hint, options:[{id,label,color}], hidden:[], onSave(hiddenIds) }
+function openItemPickerModal(opt){
+  const overlay = document.getElementById('modalOverlay');
+  const content = document.getElementById('modalContent');
+  content.innerHTML = `
+    <button class="modal-close-x" id="modalCloseX">✕</button>
+    <div class="modal-handle"></div>
+    <p class="modal-title">${escapeHtml(opt.title)}</p>
+    <p class="sync-status-line">${escapeHtml(opt.hint || '')}</p>
+    <div class="chart-filter-actions" style="margin:0 0 6px;">
+      <button type="button" class="chart-filter-link" id="pickAll">すべて選択</button>
+      <button type="button" class="chart-filter-link" id="pickNone">すべて解除</button>
+    </div>
+    ${opt.options.length
+      ? opt.options.map(o=>`<label class="checkbox-row" style="margin-top:10px;"><input type="checkbox" data-pick="${escapeHtml(o.id)}" ${opt.hidden.includes(o.id) ? '' : 'checked'}><span class="legend-dot" style="background:${o.color};"></span>${escapeHtml(o.label)}</label>`).join('')
+      : '<p class="today-empty">対象のアイテムがありません。</p>'}
+    <div class="btn-row">
+      <button type="button" class="btn btn-outline" id="pickCancel">キャンセル</button>
+      <button type="button" class="btn btn-primary" id="pickSave">保存する</button>
+    </div>
+  `;
+  overlay.classList.remove('hidden');
+  document.getElementById('modalCloseX').onclick = closeModal;
+  document.getElementById('pickCancel').onclick = closeModal;
+  const boxes = ()=> Array.prototype.slice.call(content.querySelectorAll('[data-pick]'));
+  document.getElementById('pickAll').onclick = ()=> boxes().forEach(b=>{ b.checked = true; });
+  document.getElementById('pickNone').onclick = ()=> boxes().forEach(b=>{ b.checked = false; });
+  document.getElementById('pickSave').onclick = async ()=>{
+    const hidden = boxes().filter(b=> !b.checked).map(b=> b.dataset.pick);
+    await opt.onSave(hidden);
+    closeModal();
+    render();
+  };
+}
+function openChartItemsModal(key){
+  const all = appData.items.map(it=>({ id: it.id, label: it.name, color: itemColor(it.id), tracking: !!it.achievementTracking }));
+  let options = all;
+  let hint = '表示したいアイテムにチェックを入れてください。';
+  if(key === 'achievement'){
+    options = all.filter(o=> o.tracking);
+    hint = '「達成度を集計する」をオンにしたアイテムが対象です。表示するアイテムを選んでください。';
+  }else if(key === 'target'){
+    options = all.concat([{ id: '__none__', label: 'アイテムなし（クイズなど）', color: 'var(--accent)' }]);
+  }
+  openItemPickerModal({
+    title: CHART_LABELS[key] + ' ― 表示するアイテム',
+    hint: hint,
+    options: options,
+    hidden: chartHiddenList(key),
+    onSave: async (hidden)=>{
+      if(!appData.settings.chartItems) appData.settings.chartItems = {};
+      appData.settings.chartItems[key] = hidden;
+      await saveData();
+    }
+  });
+}
+function openQuizScopeModal(){
+  openItemPickerModal({
+    title: 'クイズの出題範囲',
+    hint: 'チェックを入れたアイテムのDO済みTO（メモ）から出題します。',
+    options: appData.items.map(it=>({ id: it.id, label: it.name, color: itemColor(it.id) })),
+    hidden: appData.settings.quizExcludedItemIds || [],
+    onSave: async (hidden)=>{ appData.settings.quizExcludedItemIds = hidden; await saveData(); }
+  });
 }
 function addDaysToDateStr(dateStr, days){
   const [y,m,d] = dateStr.split('-').map(Number);
@@ -1026,11 +1093,24 @@ function migrateData(){
   const dn = defaultNewsSettings();
   const cur = (appData.settings.news && typeof appData.settings.news === 'object') ? appData.settings.news : {};
   appData.settings.news = Object.assign({}, dn, cur);
-  appData.settings.news.feeds = Object.assign({}, dn.feeds, cur.feeds || {});
-  if(!Array.isArray(appData.settings.news.categories) || appData.settings.news.categories.length===0){
-    appData.settings.news.categories = dn.categories.slice();
+  if(!Array.isArray(cur.sources) || cur.sources.length === 0){
+    // 旧形式（categories / feeds）から移行。変更済みのURLはそのまま引き継ぐ
+    const feeds = cur.feeds || {};
+    const cats = Array.isArray(cur.categories) ? cur.categories : null;
+    appData.settings.news.sources = dn.sources.map(x=>({ id: x.id, name: x.name, url: feeds[x.name] || x.url, enabled: cats ? cats.includes(x.name) : true }));
   }
+  appData.settings.news.sources.forEach(x=>{ if(!x.id) x.id = 'src-' + Math.random().toString(36).slice(2, 8); });
+  delete appData.settings.news.feeds;
+  delete appData.settings.news.categories;
   if(typeof appData.settings.quizItemFilter !== 'string') appData.settings.quizItemFilter = 'all';
+  if(!appData.settings.chartItems || typeof appData.settings.chartItems !== 'object') appData.settings.chartItems = {};
+  ['achievement','target','pie','bars'].forEach(k=>{
+    if(!Array.isArray(appData.settings.chartItems[k])) appData.settings.chartItems[k] = (appData.settings.hiddenChartItemIds || []).slice();
+  });
+  if(!Array.isArray(appData.settings.quizExcludedItemIds)){
+    const f = appData.settings.quizItemFilter;
+    appData.settings.quizExcludedItemIds = (f && f !== 'all') ? appData.items.filter(i=> i.id !== f).map(i=> i.id) : [];
+  }
   if(typeof appData.settings.quizDailyGoal !== 'number') appData.settings.quizDailyGoal = 0;
   dedupeRecurringSeries();
 }
@@ -1038,13 +1118,7 @@ function defaultNewsSettings(){
   return {
     enabled: false,
     lastCreated: '',
-    categories: ['経済','政治','国際','テクノロジー'],
-    feeds: {
-      '経済': 'https://www.nhk.or.jp/rss/news/cat5.xml',
-      '政治': 'https://www.nhk.or.jp/rss/news/cat4.xml',
-      '国際': 'https://www.nhk.or.jp/rss/news/cat6.xml',
-      'テクノロジー': 'https://rss.itmedia.co.jp/rss/2.0/news_bursts.xml'
-    }
+    sources: DEFAULT_NEWS_SOURCES.map(x=>({ id: x.id, name: x.name, url: x.url, enabled: true }))
   };
 }
 function dedupeRecurringSeries(){
@@ -1480,22 +1554,23 @@ function renderTop(){
     </div>
   ` : `<button class="chart-filter-link" id="btnEnterSelectTodos" style="margin-bottom:12px;">まとめて削除</button>`);
 
-  // 完了(DO)数を集計（表示アイテムでフィルター）
-  const visibleItems = appData.items.filter(it=>isItemVisibleInCharts(it.id));
-  const itemStats = visibleItems.map(it=>{
+  // 完了(DO)数を集計（グラフごとに選んだアイテムだけ）
+  const statFor = (it)=>{
     const todos = appData.todos.filter(t=>t.itemId===it.id);
     const doCount = todos.filter(t=>t.status==='DO').length;
     const toCount = todos.filter(t=>t.status==='TO').length;
     return { item: it, doCount, toCount, total: doCount+toCount };
-  });
+  };
+  const pieStats = appData.items.filter(it=> isShownIn('pie', it.id)).map(statFor);
+  const barStats = appData.items.filter(it=> isShownIn('bars', it.id)).map(statFor);
 
   // 達成度（「達成度を集計する」が有効なアイテムのみ。期限が今日までのTOが対象）
-  const achievementItems = visibleItems.filter(it=>it.achievementTracking);
+  const achievementItems = appData.items.filter(it=> it.achievementTracking && isShownIn('achievement', it.id));
   let achievementHtml;
   if(appData.items.length===0){
     achievementHtml = `<div class="empty-state"><div class="glyph">%</div>アイテムを作成すると、ここに達成度を表示できます</div>`;
   }else if(achievementItems.length===0){
-    achievementHtml = `<div class="empty-state"><div class="glyph">%</div>アイテムの編集画面で「達成度を集計する」を有効にすると、ここに表示されます</div>`;
+    achievementHtml = `<div class="empty-state"><div class="glyph">%</div>表示する達成度がありません。アイテムの編集で「達成度を集計する」をオンにするか、右上の「編集」で表示アイテムを選んでください</div>`;
   }else{
     achievementHtml = achievementItems.map(it=>{
       const due = appData.todos.filter(t=>t.itemId===it.id && t.deadline && t.deadline<=today);
@@ -1528,32 +1603,11 @@ function renderTop(){
     }).join('');
   }
 
-  // フィルターチップ（両グラフ共通）
-  let filterHtml = '';
-  if(appData.items.length===0){
-    filterHtml = `<p class="today-empty">アイテムを作成すると、ここで表示・非表示を選べます。</p>`;
-  }else{
-    const chips = appData.items.map(it=>{
-      const hidden = !isItemVisibleInCharts(it.id);
-      const color = itemColor(it.id);
-      const style = hidden
-        ? `border-color:var(--line-strong);color:var(--ink-faint);background:transparent;`
-        : `border-color:${color};color:${color};background:${color}1A;`;
-      return `<button class="chart-filter-chip" data-toggle-chart-item="${it.id}" style="${style}">${hidden?'☐':'☑'} ${escapeHtml(it.name)}</button>`;
-    }).join('');
-    filterHtml = `
-      <div class="chart-filter-row">${chips}</div>
-      <div class="chart-filter-actions">
-        <button class="chart-filter-link" id="btnShowAllCharts">すべて表示</button>
-        <button class="chart-filter-link" id="btnHideAllCharts">すべて非表示</button>
-      </div>`;
-  }
-
-  const pieData = itemStats.filter(s=>s.doCount>0);
+  const pieData = pieStats.filter(s=>s.doCount>0);
   const pieTotal = pieData.reduce((sum,s)=>sum+s.doCount,0);
 
   let pieSvg;
-  if(appData.items.length>0 && visibleItems.length===0){
+  if(appData.items.length>0 && pieStats.length===0){
     pieSvg = `<div class="empty-state"><div class="glyph">◌</div>表示するアイテムが選ばれていません</div>`;
   }else if(pieTotal===0){
     pieSvg = `<div class="empty-state"><div class="glyph">◌</div>完了したタスクがまだありません</div>`;
@@ -1586,10 +1640,10 @@ function renderTop(){
   }
 
   // 横棒グラフ（DO数の多い順）
-  const barData = [...itemStats].filter(s=>s.total>0).sort((a,b)=> b.doCount-a.doCount);
+  const barData = [...barStats].filter(s=>s.total>0).sort((a,b)=> b.doCount-a.doCount);
   const maxTotal = Math.max(1, ...barData.map(s=>s.total));
   let barsHtml;
-  if(appData.items.length>0 && visibleItems.length===0){
+  if(appData.items.length>0 && barStats.length===0){
     barsHtml = `<div class="empty-state"><div class="glyph">▭</div>表示するアイテムが選ばれていません</div>`;
   }else if(barData.length===0){
     barsHtml = `<div class="empty-state"><div class="glyph">▭</div>アイテムを作成してTOを登録しましょう</div>`;
@@ -1628,27 +1682,22 @@ function renderTop(){
     <button class="btn btn-primary btn-block" id="btnCreateItemTop">＋ アイテム作成</button>
 
     <div class="card" style="margin-top:16px;">
-      <p class="section-title"><span class="num">2</span>表示するアイテムを選択</p>
-      ${filterHtml}
-    </div>
-
-    <div class="card">
-      <p class="section-title"><span class="num">3</span>達成度</p>
+      <p class="section-title"><span class="num">2</span>達成度<button type="button" class="card-edit-link" data-edit-chart="achievement">編集</button></p>
       ${achievementHtml}
     </div>
 
     <div class="card">
-      <p class="section-title"><span class="num">4</span>TARGET（目標の達成度）</p>
+      <p class="section-title"><span class="num">3</span>TARGET（目標の達成度）<button type="button" class="card-edit-link" data-edit-chart="target">編集</button></p>
       ${targetsTopHtml}
     </div>
 
     <div class="card">
-      <p class="section-title"><span class="num">5</span>完了タスクの内訳</p>
+      <p class="section-title"><span class="num">4</span>完了タスクの内訳<button type="button" class="card-edit-link" data-edit-chart="pie">編集</button></p>
       ${pieSvg}
     </div>
 
     <div class="card">
-      <p class="section-title"><span class="num">6</span>アイテム別 進捗（DO多い順）</p>
+      <p class="section-title"><span class="num">5</span>アイテム別 進捗（DO多い順）<button type="button" class="card-edit-link" data-edit-chart="bars">編集</button></p>
       ${barsHtml}
     </div>
   `;
@@ -2000,7 +2049,7 @@ function renderItemTargetsBlock(itemId){
 function sortedTargetsForTop(){
   const rank = (t)=>{ const st = targetProgress(t).status; return st === 'active' ? 0 : (st === 'done' ? 1 : 2); };
   return appData.targets
-    .filter(t=> !t.itemId || isItemVisibleInCharts(t.itemId))
+    .filter(t=> isShownIn('target', t.itemId))
     .sort((a,b)=>{
       const r = rank(a) - rank(b);
       if(r !== 0) return r;
@@ -2023,9 +2072,6 @@ function openTargetModal(targetId, ctx){
   const goal = t ? Math.max(1, Number(t.goalCount) || 1) : 1;
   const quick = [1, 5, 10, 50, 100].filter(v=> v <= goal);
   if(quick.length === 0) quick.push(1);
-  const recent = isEdit ? (t.logs || []).slice(-6).reverse() : [];
-  const logsHtml = (isEdit && recent.length)
-    ? `<p class="field-hint" style="margin-top:10px;">最近の記録：${recent.map(l=>`${formatDateShort(l.date)} ＋${l.count}`).join(' / ')}</p>` : '';
 
   content.innerHTML = `
     <button class="modal-close-x" id="modalCloseX">✕</button>
@@ -2033,16 +2079,18 @@ function openTargetModal(targetId, ctx){
     <p class="modal-title">${isEdit ? 'TARGET' : 'TARGET作成'}</p>
     ${!isEdit ? `<div class="seg"><button type="button" id="segTo">TO</button><button type="button" class="on" id="segTarget">TARGET</button></div>` : ''}
     ${isEdit ? `
-      ${renderTargetCard(t, true, false)}
+      <div id="tgtProgressWrap">${renderTargetCard(t, true, false)}</div>
       ${t.source === 'quiz'
-        ? `<p class="checkbox-hint" style="margin-top:8px;">クイズに解答すると自動でカウントされます。</p>`
-        : `<div class="quick-row">${quick.map(v=>`<button type="button" class="btn btn-do" data-add="${v}">＋${v}</button>`).join('')}</div>
+        ? `<p class="checkbox-hint" style="margin-top:8px;">クイズに解答すると自動でカウントされます。下の記録一覧から編集・削除もできます。</p>`
+        : `<label class="field-label" style="margin-top:12px;">記録する日付</label>
+           <input type="date" id="tgtLogDate" value="${today}" max="${today}">
+           <div class="quick-row">${quick.map(v=>`<button type="button" class="btn btn-do" data-add="${v}">＋${v}</button>`).join('')}</div>
            <div style="display:flex;gap:8px;margin-top:8px;">
              <input type="number" id="tgtCustom" min="1" placeholder="回数を入力" style="flex:1;">
              <button type="button" class="btn btn-outline" id="btnTgtCustom">記録</button>
-           </div>
-           <div class="btn-row"><button type="button" class="btn btn-to btn-sm" id="btnTgtUndo">直前の記録を取り消す</button></div>`}
-      ${logsHtml}
+           </div>`}
+      <p class="field-label" style="margin-top:16px;">記録の一覧（日付・回数を編集／削除できます）</p>
+      <div id="tgtLogsWrap"></div>
       <hr style="border:none;border-top:1px solid var(--line);margin:16px 0;">` : ''}
 
     <label class="field-label">アイテム</label>
@@ -2100,22 +2148,73 @@ function openTargetModal(targetId, ctx){
   if(!isEdit){
     document.getElementById('segTo').onclick = ()=> openTodoModal(null);
   }else{
-    const refresh = ()=>{ render(); openTargetModal(t.id); };
-    content.querySelectorAll('[data-add]').forEach(b=>{
-      b.onclick = async ()=>{ t.logs.push({ id: uid(), date: todayStr(), count: Number(b.dataset.add) }); await saveData(); refresh(); };
-    });
+    // 記録の追加（日付指定）・一覧の編集／削除。モーダルは開いたまま、進捗と一覧だけを更新する
+    let editingLogId = null;
+    const unitText = escapeHtml(t.unit || '回');
+    const renderLogs = ()=>{
+      const wrap = document.getElementById('tgtLogsWrap');
+      const logs = t.logs.map((l, i)=>({ l: l, i: i })).sort((a, b)=> (b.l.date.localeCompare(a.l.date)) || (b.i - a.i)).map(o=>o.l);
+      if(logs.length === 0){ wrap.innerHTML = '<p class="today-empty">まだ記録がありません。</p>'; return; }
+      wrap.innerHTML = '<div style="max-height:220px;overflow-y:auto;">' + logs.map(l=>{
+        if(l.id === editingLogId){
+          return `<div class="log-row">
+            <input type="date" data-log-date value="${l.date}" max="${today}" style="width:150px;">
+            <input type="number" data-log-count min="1" value="${l.count}" style="width:78px;">
+            <span><button type="button" class="chart-filter-link" data-log-save="${l.id}">保存</button>
+            <button type="button" class="chart-filter-link" data-log-cancel="1" style="margin-left:8px;">戻す</button></span></div>`;
+        }
+        return `<div class="log-row">
+          <span>${formatDateJP(l.date)}</span>
+          <span><b>＋${l.count}</b>${unitText}</span>
+          <span><button type="button" class="chart-filter-link" data-log-edit="${l.id}">編集</button>
+          <button type="button" class="chart-filter-link" data-log-del="${l.id}" style="margin-left:8px;color:var(--danger);">削除</button></span></div>`;
+      }).join('') + '</div>';
+      wrap.querySelectorAll('[data-log-edit]').forEach(b=>{ b.onclick = ()=>{ editingLogId = b.dataset.logEdit; renderLogs(); }; });
+      wrap.querySelectorAll('[data-log-cancel]').forEach(b=>{ b.onclick = ()=>{ editingLogId = null; renderLogs(); }; });
+      wrap.querySelectorAll('[data-log-del]').forEach(b=>{
+        b.onclick = async ()=>{
+          if(!confirm('この記録を削除しますか？')) return;
+          t.logs = t.logs.filter(x=> x.id !== b.dataset.logDel);
+          await saveData(); refreshAll();
+        };
+      });
+      wrap.querySelectorAll('[data-log-save]').forEach(b=>{
+        b.onclick = async ()=>{
+          const row = b.closest('.log-row');
+          const date = row.querySelector('[data-log-date]').value;
+          const count = Math.floor(Number(row.querySelector('[data-log-count]').value));
+          if(!date){ alert('日付を入力してください'); return; }
+          if(date > todayStr()){ alert('未来の日付は記録できません'); return; }
+          if(!(count >= 1)){ alert('回数は1以上で入力してください'); return; }
+          const rec = t.logs.find(x=> x.id === b.dataset.logSave);
+          if(rec){ rec.date = date; rec.count = count; }
+          editingLogId = null;
+          await saveData(); refreshAll();
+        };
+      });
+    };
+    const refreshAll = ()=>{
+      document.getElementById('tgtProgressWrap').innerHTML = renderTargetCard(t, true, false);
+      renderLogs();
+      render();
+    };
+    const addLog = async (n)=>{
+      const dateEl = document.getElementById('tgtLogDate');
+      const date = (dateEl && dateEl.value) || todayStr();
+      if(date > todayStr()){ alert('未来の日付は記録できません'); return; }
+      t.logs.push({ id: uid(), date: date, count: n });
+      await saveData();
+      refreshAll();
+    };
+    content.querySelectorAll('[data-add]').forEach(b=>{ b.onclick = ()=> addLog(Number(b.dataset.add)); });
     const btnCustom = document.getElementById('btnTgtCustom');
-    if(btnCustom) btnCustom.onclick = async ()=>{
+    if(btnCustom) btnCustom.onclick = ()=>{
       const n = Math.floor(Number(document.getElementById('tgtCustom').value));
       if(!(n >= 1)){ alert('1以上の数を入力してください'); return; }
-      t.logs.push({ id: uid(), date: todayStr(), count: n });
-      await saveData(); refresh();
+      document.getElementById('tgtCustom').value = '';
+      addLog(n);
     };
-    const btnUndo = document.getElementById('btnTgtUndo');
-    if(btnUndo) btnUndo.onclick = async ()=>{
-      if(t.logs.length === 0){ alert('取り消せる記録がありません'); return; }
-      t.logs.pop(); await saveData(); refresh();
-    };
+    renderLogs();
     document.getElementById('btnTgtDelete').onclick = async ()=>{
       if(!confirm('このTARGETと記録をすべて削除しますか？')) return;
       appData.targets = appData.targets.filter(x=>x.id !== t.id);
@@ -2159,25 +2258,26 @@ function openTargetModal(targetId, ctx){
    ニュース学習（毎日1ニュースのTOを自動作成）
    ※ 解説はAIによる生成ではなく、記事から抽出した要点＋自分で書く欄です
    ========================================================== */
-const NEWS_ALL_CATEGORIES = ['経済','政治','国際','テクノロジー'];
-const NEWS_FALLBACK_FEEDS = {
-  '経済': ['https://www.nhk.or.jp/rss/news/cat0.xml'],
-  '政治': ['https://www.nhk.or.jp/rss/news/cat0.xml'],
-  '国際': ['https://www.nhk.or.jp/rss/news/cat0.xml'],
-  'テクノロジー': ['https://www.nhk.or.jp/rss/news/cat3.xml']
-};
+const NHK_TOP_FEED = 'https://www.nhk.or.jp/rss/news/cat0.xml';
+const DEFAULT_NEWS_SOURCES = [
+  { id: 'econ',     name: '経済',         url: 'https://www.nhk.or.jp/rss/news/cat5.xml', fallback: [NHK_TOP_FEED] },
+  { id: 'politics', name: '政治',         url: 'https://www.nhk.or.jp/rss/news/cat4.xml', fallback: [NHK_TOP_FEED] },
+  { id: 'world',    name: '国際',         url: 'https://www.nhk.or.jp/rss/news/cat6.xml', fallback: [NHK_TOP_FEED] },
+  { id: 'tech',     name: 'テクノロジー', url: 'https://rss.itmedia.co.jp/rss/2.0/news_bursts.xml', fallback: ['https://www.nhk.or.jp/rss/news/cat3.xml'] }
+];
 function stripHtml(h){
   const d = document.createElement('div');
   d.innerHTML = h || '';
   return (d.textContent || '').replace(/\s+/g, ' ').trim();
 }
+// RSSを取得。戻り値 { items, via }。via は経由した中継サービス名
 async function fetchRssItems(feedUrl){
   try{
     const r = await fetchWithTimeout('https://api.rss2json.com/v1/api.json?rss_url=' + encodeURIComponent(feedUrl), {}, 15000);
     if(r.ok){
       const j = await r.json();
       if(j && j.status === 'ok' && Array.isArray(j.items) && j.items.length){
-        return j.items.map(i=>({ title: stripHtml(i.title), link: i.link, desc: stripHtml(i.description || i.content || '') }));
+        return { via: 'rss2json', items: j.items.map(i=>({ title: stripHtml(i.title), link: i.link, desc: stripHtml(i.description || i.content || '') })) };
       }
     }
   }catch(e){}
@@ -2190,34 +2290,41 @@ async function fetchRssItems(feedUrl){
         link: ((it.querySelector('link') || {}).textContent || '').trim(),
         desc: stripHtml((it.querySelector('description') || {}).textContent)
       })).filter(x=> x.title && x.link);
-      if(out.length) return out;
+      if(out.length) return { via: 'allorigins', items: out };
     }
   }catch(e){}
-  return [];
+  return { via: '', items: [] };
 }
-async function fetchCategoryNews(cat){
-  const cfg = appData.settings.news;
-  const urls = [cfg.feeds[cat]].concat(NEWS_FALLBACK_FEEDS[cat] || []).filter(Boolean);
+// 配信元から取得。ユーザーが設定したURLで取得できない場合、別の配信元へ「黙って」切り替えない
+// （初期設定のURLのままの場合に限り、予備のNHK等を試す）
+async function fetchSourceNews(src){
+  const def = DEFAULT_NEWS_SOURCES.find(d=> d.id === src.id);
+  const urls = [src.url];
+  if(def && src.url === def.url) def.fallback.forEach(u=> urls.push(u));
+  const tried = [];
   for(const u of urls){
-    const items = await fetchRssItems(u);
-    if(items.length) return items;
+    tried.push(u);
+    const res = await fetchRssItems(u);
+    if(res.items.length) return { items: res.items, usedUrl: u, via: res.via, tried: tried, fellBack: u !== src.url };
   }
-  return [];
+  return { items: [], usedUrl: '', via: '', tried: tried, fellBack: false };
 }
-function pickNewsCategory(dateStr){
-  const cfg = appData.settings.news;
-  const cats = NEWS_ALL_CATEGORIES.filter(c=> cfg.categories.includes(c));
-  const list = cats.length ? cats : NEWS_ALL_CATEGORIES;
+function pickNewsSource(dateStr){
+  const all = appData.settings.news.sources.filter(x=> x.name && x.url);
+  const on = all.filter(x=> x.enabled);
+  const pool = on.length ? on : all;
+  if(!pool.length) return null;
   const [y, m, d] = dateStr.split('-').map(Number);
   const days = Math.floor(Date.UTC(y, m-1, d) / 86400000);
-  return list[days % list.length];
+  return pool[days % pool.length];
 }
-function newsMemoTemplate(desc, summaryBlock){
+function newsMemoTemplate(desc, summaryBlock, feedUrl){
   return [
     '【ニュースの内容】',
     desc ? desc : '（概要を取得できませんでした。URLから読み取るか、直接記入してください）',
     summaryBlock ? '\n' + summaryBlock : '',
-    '\n【解説・自分の理解】\n・何が起きた？\n・なぜ起きた（背景）？\n・誰に／何に影響する？\n・今後の注目点は？'
+    '\n【解説・自分の理解】\n・何が起きた？\n・なぜ起きた（背景）？\n・誰に／何に影響する？\n・今後の注目点は？',
+    feedUrl ? '\n【取得元】' + feedUrl : ''
   ].join('\n');
 }
 function getOrCreateNewsItem(){
@@ -2228,60 +2335,75 @@ function getOrCreateNewsItem(){
   }
   return item;
 }
-async function fillNewsTodo(todo, cat, overwrite){
-  if(!overwrite && todo.url) return true;
-  const items = await fetchCategoryNews(cat);
-  if(!items.length) return false;
+// 戻り値 { ok, usedUrl, via, tried, fellBack }
+async function fillNewsTodo(todo, src, overwrite){
+  if(!overwrite && todo.url) return { ok: true, usedUrl: '', via: '', tried: [], fellBack: false };
+  const res = await fetchSourceNews(src);
+  if(!res.items.length) return { ok: false, usedUrl: '', via: '', tried: res.tried, fellBack: false };
   const used = new Set(appData.todos.filter(t=>t.id !== todo.id).map(t=>t.url).filter(Boolean));
-  const pick = items.find(i=> i.link && !used.has(i.link)) || items[0];
+  const pick = res.items.find(i=> i.link && !used.has(i.link)) || res.items[0];
   let page = null;
   try{ page = await fetchPageText(pick.link); }catch(e){}
-  todo.title = ('【' + cat + '】' + pick.title).slice(0, 60);
+  todo.newsCategory = src.name;
+  todo.newsSourceId = src.id;
+  todo.title = ('【' + src.name + '】' + pick.title).slice(0, 60);
   todo.url = pick.link;
-  todo.memo = newsMemoTemplate(pick.desc, page ? buildSummaryBlock(page) : '');
+  todo.memo = newsMemoTemplate(pick.desc, page ? buildSummaryBlock(page) : '', res.usedUrl);
   await saveData();
   render();
-  return true;
+  return { ok: true, usedUrl: res.usedUrl, via: res.via, tried: res.tried, fellBack: res.fellBack };
 }
-// 今日のニュースTOを作成。force=true なら設定に関わらず作成/取得し直す。戻り値: 内容を取得できたか
-async function ensureTodayNews(force){
+// 今日のニュースTOを作成。force=true なら設定に関わらず作成/取得し直す（sourceId で配信元を指定可）
+// 戻り値: null（何もしなかった）または fillNewsTodo の結果
+async function ensureTodayNews(force, sourceId){
   const cfg = appData.settings.news;
   if(!cfg.enabled && !force) return null;
   const today = todayStr();
   const id = 'news-' + today;
   let todo = appData.todos.find(t=> t.id === id);
   if(!force && (cfg.lastCreated === today || todo)) return null;
-  const cat = pickNewsCategory(today);
+  let src = null;
+  if(sourceId) src = cfg.sources.find(x=> x.id === sourceId) || null;
+  if(!src && todo && todo.newsSourceId) src = cfg.sources.find(x=> x.id === todo.newsSourceId) || null;
+  if(!src) src = pickNewsSource(today);
+  if(!src) return null;
   const item = getOrCreateNewsItem();
   if(!todo){
-    todo = { id: id, itemId: item.id, title: '【' + cat + '】今日のニュース', deadline: today, url: '', memo: newsMemoTemplate('', ''),
-             image: null, status: 'TO', doneAt: null, createdAt: Date.now(), reviewReminderOn: true, reviewStage: 0, recurrence: null, newsCategory: cat };
+    todo = { id: id, itemId: item.id, title: '【' + src.name + '】今日のニュース', deadline: today, url: '', memo: newsMemoTemplate('', '', ''),
+             image: null, status: 'TO', doneAt: null, createdAt: Date.now(), reviewReminderOn: true, reviewStage: 0, recurrence: null,
+             newsCategory: src.name, newsSourceId: src.id };
     appData.todos.push(todo);
   }
   cfg.lastCreated = today;
   await saveData();
   render();
-  return await fillNewsTodo(todo, todo.newsCategory || cat, !!force);
+  return await fillNewsTodo(todo, src, !!force);
+}
+function describeNewsResult(res){
+  if(!res) return '';
+  if(res.ok) return '取得できました。取得元：' + res.usedUrl + (res.via ? '（' + res.via + ' 経由）' : '') + (res.fellBack ? '　※設定のURLからは取得できず、予備の配信元を使いました' : '');
+  return '取得できませんでした。試したURL：' + res.tried.join(' ／ ') + '。設定したURLから取得できない場合、別の配信元へは切り替えていません。URLが正しいRSS（XML）か、通信環境をご確認ください。';
 }
 function openNewsSettingsModal(){
   const cfg = appData.settings.news;
   const overlay = document.getElementById('modalOverlay');
   const content = document.getElementById('modalContent');
+  let draft = cfg.sources.map(x=> Object.assign({}, x));
   content.innerHTML = `
     <button class="modal-close-x" id="modalCloseX">✕</button>
     <div class="modal-handle"></div>
     <p class="modal-title">📰 ニュース学習設定</p>
-    <p class="sync-status-line">毎日1つ、学習用のニュースTOを「ニュース」アイテムに自動作成します。ジャンルは日替わりで順番に出題します。</p>
+    <p class="sync-status-line">毎日1つ、学習用のニュースTOを「ニュース」アイテムに自動作成します。配信元は日替わりで順番に使います。</p>
     <label class="checkbox-row"><input type="checkbox" id="newsEnabled" ${cfg.enabled ? 'checked' : ''}>毎日自動でニュースTOを作成する</label>
-    <p class="field-label" style="margin-top:14px;">対象ジャンル</p>
-    ${NEWS_ALL_CATEGORIES.map(c=>`<label class="checkbox-row" style="margin-top:6px;"><input type="checkbox" data-news-cat="${c}" ${cfg.categories.includes(c) ? 'checked' : ''}>${c}</label>`).join('')}
-    <details style="margin-top:12px;">
-      <summary class="field-hint" style="cursor:pointer;">ニュースの配信元（RSS）を変更する</summary>
-      ${NEWS_ALL_CATEGORIES.map(c=>`<label class="field-label">${c}</label><input type="text" data-news-feed="${c}" value="${escapeHtml(cfg.feeds[c] || '')}">`).join('')}
-    </details>
-    <p class="checkbox-hint">内容は配信元のニュースの概要と、記事から自動抽出した要点です。AIによる解説ではないため、TOの「解説・自分の理解」欄に自分の言葉でまとめる形にしています。</p>
+    <p class="field-label" style="margin-top:14px;">ニュースの配信元（ジャンルとRSSのURL）</p>
+    <div id="srcList"></div>
+    <div class="btn-row" style="margin-top:8px;"><button type="button" class="btn btn-outline btn-sm btn-block" id="btnAddSource">＋ 配信元を追加（例：建築）</button></div>
+    <p class="checkbox-hint">「出題する」にチェックした配信元から日替わりで選びます。URLはRSS（またはAtom）のフィードのURLを入力してください。取得は中継サービス経由のため、取得できない配信元もあります。</p>
+    <p class="field-label" style="margin-top:12px;">今すぐ取得する</p>
+    <select id="newsNowSource"></select>
     <div class="btn-row"><button type="button" class="btn btn-outline btn-block" id="btnNewsNow">今日のニュースを今すぐ取得する</button></div>
     <p class="tool-status" id="newsStatus"></p>
+    <p class="checkbox-hint">内容は配信元の概要と、記事から自動抽出した要点です（AIによる解説ではありません）。「解説・自分の理解」欄に自分の言葉でまとめます。</p>
     <div class="btn-row">
       <button type="button" class="btn btn-outline" id="newsCancel">閉じる</button>
       <button type="button" class="btn btn-primary" id="newsSave">保存する</button>
@@ -2290,31 +2412,82 @@ function openNewsSettingsModal(){
   overlay.classList.remove('hidden');
   document.getElementById('modalCloseX').onclick = closeModal;
   document.getElementById('newsCancel').onclick = closeModal;
-  const readForm = ()=>{
-    cfg.enabled = document.getElementById('newsEnabled').checked;
-    const cats = NEWS_ALL_CATEGORIES.filter(c=> content.querySelector('[data-news-cat="' + c + '"]').checked);
-    cfg.categories = cats.length ? cats : NEWS_ALL_CATEGORIES.slice();
-    NEWS_ALL_CATEGORIES.forEach(c=>{
-      const v = content.querySelector('[data-news-feed="' + c + '"]').value.trim();
-      if(v) cfg.feeds[c] = v;
+  const readRows = ()=>{
+    draft = Array.prototype.map.call(content.querySelectorAll('[data-src-row]'), row=>({
+      id: row.dataset.srcRow,
+      enabled: row.querySelector('[data-src-enabled]').checked,
+      name: row.querySelector('[data-src-name]').value.trim(),
+      url: row.querySelector('[data-src-url]').value.trim()
+    }));
+  };
+  const drawRows = ()=>{
+    document.getElementById('srcList').innerHTML = draft.map(x=>`
+      <div class="src-row" data-src-row="${escapeHtml(x.id)}">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <label class="checkbox-row" style="margin:0;"><input type="checkbox" data-src-enabled ${x.enabled ? 'checked' : ''}>出題する</label>
+          <button type="button" class="chart-filter-link" data-src-del="${escapeHtml(x.id)}" style="color:var(--danger);">削除</button>
+        </div>
+        <input type="text" data-src-name placeholder="ジャンル名（例：建築）" maxlength="20" value="${escapeHtml(x.name)}">
+        <input type="text" data-src-url placeholder="RSSのURL（https://…）" value="${escapeHtml(x.url)}">
+      </div>`).join('') || '<p class="today-empty">配信元がありません。下のボタンで追加してください。</p>';
+    content.querySelectorAll('[data-src-del]').forEach(b=>{
+      b.onclick = ()=>{ readRows(); draft = draft.filter(x=> x.id !== b.dataset.srcDel); drawRows(); };
     });
+    const sel = document.getElementById('newsNowSource');
+    const todayPick = pickNewsSource(todayStr());
+    sel.innerHTML = draft.filter(x=> x.name && x.url).map(x=>`<option value="${escapeHtml(x.id)}" ${todayPick && todayPick.id === x.id ? 'selected' : ''}>${escapeHtml(x.name)}</option>`).join('');
+  };
+  drawRows();
+  document.getElementById('btnAddSource').onclick = ()=>{
+    readRows();
+    draft.push({ id: 'src-' + uid(), name: '', url: '', enabled: true });
+    drawRows();
+    const names = content.querySelectorAll('[data-src-name]');
+    if(names.length) names[names.length - 1].focus();
+  };
+  // 入力内容を検証して設定に反映（NGなら null）
+  const applyForm = ()=>{
+    readRows();
+    const filled = draft.filter(x=> x.name || x.url);
+    for(const x of filled){
+      if(!x.name){ alert('ジャンル名を入力してください'); return null; }
+      if(!/^https?:\/\//i.test(x.url)){ alert('「' + x.name + '」のURLは https:// から始まるRSSのURLを入力してください'); return null; }
+    }
+    if(filled.length === 0){ alert('配信元を1つ以上登録してください'); return null; }
+    const old = cfg.sources;
+    cfg.enabled = document.getElementById('newsEnabled').checked;
+    cfg.sources = filled;
+    return old;
   };
   document.getElementById('newsSave').onclick = async ()=>{
-    readForm();
+    const old = applyForm();
+    if(!old) return;
     await saveData();
+    // 今日のニュースの配信元URLを変更した場合は、取り直すか確認する
+    const todayTodo = appData.todos.find(t=> t.id === 'news-' + todayStr());
+    let refetchId = null;
+    if(todayTodo && todayTodo.newsSourceId){
+      const before = old.find(x=> x.id === todayTodo.newsSourceId);
+      const after = cfg.sources.find(x=> x.id === todayTodo.newsSourceId);
+      if(before && after && before.url !== after.url){
+        if(confirm('今日のニュースTOの配信元URLを変更しました。新しいURLで今日のニュースを取り直しますか？')) refetchId = after.id;
+      }
+    }
     closeModal();
     render();
-    if(cfg.enabled) ensureTodayNews(false);
+    if(refetchId) ensureTodayNews(true, refetchId);
+    else if(cfg.enabled) ensureTodayNews(false);
   };
   document.getElementById('btnNewsNow').onclick = async ()=>{
     const st = document.getElementById('newsStatus');
-    readForm();
+    const sel = document.getElementById('newsNowSource');
+    const old = applyForm();
+    if(!old) return;
+    if(!sel.value){ st.textContent = '配信元を選んでください'; return; }
     await saveData();
     st.textContent = '取得中…（20〜40秒ほどかかることがあります）';
-    const ok = await ensureTodayNews(true);
-    st.textContent = ok
-      ? '今日のニュースTOを作成しました。「ニュース」アイテムで確認できます。'
-      : 'ニュースの内容を取得できませんでした（通信環境や配信元の制限の可能性）。TOは作成済みなので、URLを貼り付けて読み取ることもできます。';
+    const res = await ensureTodayNews(true, sel.value);
+    st.textContent = describeNewsResult(res);
   };
 }
 
@@ -2353,8 +2526,8 @@ function memoSentences(todo){
   });
   return out;
 }
-function buildQuizQuestions(n, filterId, mode){
-  const pool = appData.todos.filter(t=> t.status === 'DO' && (filterId === 'all' || t.itemId === filterId));
+function buildQuizQuestions(n, excludedIds, mode){
+  const pool = appData.todos.filter(t=> t.status === 'DO' && !(excludedIds || []).includes(t.itemId));
   if(pool.length === 0) return { questions: [], reason: 'noDO' };
   const src = (t)=>({ title: t.title, item: itemName(t.itemId), date: t.doneAt || t.deadline });
   const sentences = [];
@@ -2445,8 +2618,11 @@ function renderQuiz(){
   const p = t ? targetProgress(t) : null;
   const remaining = goal ? Math.max(0, goal - te.answered) : 5;
   const doCount = appData.todos.filter(x=> x.status === 'DO').length;
-  const itemOpts = ['<option value="all">すべてのアイテム</option>'].concat(
-    appData.items.map(it=>`<option value="${it.id}" ${appData.settings.quizItemFilter === it.id ? 'selected' : ''}>${escapeHtml(it.name)}</option>`)).join('');
+  const excluded = appData.settings.quizExcludedItemIds || [];
+  const included = appData.items.filter(it=> !excluded.includes(it.id));
+  const scopeText = appData.items.length === 0 ? 'アイテムがありません'
+    : (included.length === appData.items.length ? 'すべてのアイテム'
+      : (included.length === 0 ? '（未選択）' : included.slice(0, 3).map(i=>i.name).join('、') + (included.length > 3 ? ' 他' + (included.length - 3) + '件' : '')));
   const recent = appData.quizLogs.slice(-7).reverse();
   return `
     <div class="card">
@@ -2472,9 +2648,8 @@ function renderQuiz(){
     </div>
 
     <div class="card">
-      <p class="section-title"><span class="num">2</span>クイズを始める</p>
-      <label class="field-label">出題元のアイテム</label>
-      <select id="quizItemSelect">${itemOpts}</select>
+      <p class="section-title"><span class="num">2</span>クイズを始める<button type="button" class="card-edit-link" id="btnQuizScope">編集</button></p>
+      <p class="sync-status-line" style="margin-bottom:4px;">出題範囲：<b>${escapeHtml(scopeText)}</b></p>
       <label class="field-label">形式</label>
       <select id="quizModeSelect">
         <option value="mixed">おまかせ（穴埋め＋思い出し）</option>
@@ -2564,14 +2739,12 @@ async function quizNext(){
   render();
 }
 async function quizStart(){
-  const filter = document.getElementById('quizItemSelect').value;
   const mode = document.getElementById('quizModeSelect').value;
   const n = Math.min(30, Math.max(1, Math.floor(Number(document.getElementById('quizCount').value)) || 5));
-  appData.settings.quizItemFilter = filter;
-  const res = buildQuizQuestions(n, filter, mode);
+  const res = buildQuizQuestions(n, appData.settings.quizExcludedItemIds || [], mode);
   if(res.questions.length === 0){
     quizHomeMsg = res.reason === 'noDO'
-      ? 'DOになったTOがありません。TOをDOにして、メモに学んだ内容を書くと出題できます。'
+      ? '出題範囲に、DOになったTOがありません。TOをDOにしてメモに学んだ内容を書くか、右上の「編集」で出題範囲を変えてください。'
       : '穴埋め問題を作れるだけの文章がメモにありません。形式を「おまかせ」か「思い出し」にしてください。';
     await saveData();
     render();
@@ -2584,6 +2757,7 @@ async function quizStart(){
 function attachQuizEvents(screen){
   const on = (id, fn)=>{ const el = document.getElementById(id); if(el) el.addEventListener('click', fn); };
   on('btnQuizStart', quizStart);
+  on('btnQuizScope', openQuizScopeModal);
   on('btnQuizAgain', ()=>{ quizSession = null; render(); });
   on('btnQuizEnd', ()=>{ quizSession = null; render(); });
   on('btnQuizNext', quizNext);
@@ -3122,20 +3296,8 @@ function attachScreenEvents(){
   const btnGoItems = document.getElementById('btnGoItems');
   if(btnGoItems) btnGoItems.addEventListener('click', ()=> switchTab('items'));
 
-  screen.querySelectorAll('[data-toggle-chart-item]').forEach(el=>{
-    el.addEventListener('click', ()=> toggleChartItemVisibility(el.dataset.toggleChartItem));
-  });
-  const btnShowAllCharts = document.getElementById('btnShowAllCharts');
-  if(btnShowAllCharts) btnShowAllCharts.addEventListener('click', async ()=>{
-    appData.settings.hiddenChartItemIds = [];
-    await saveData();
-    render();
-  });
-  const btnHideAllCharts = document.getElementById('btnHideAllCharts');
-  if(btnHideAllCharts) btnHideAllCharts.addEventListener('click', async ()=>{
-    appData.settings.hiddenChartItemIds = appData.items.map(it=>it.id);
-    await saveData();
-    render();
+  screen.querySelectorAll('[data-edit-chart]').forEach(el=>{
+    el.addEventListener('click', (e)=>{ e.stopPropagation(); openChartItemsModal(el.dataset.editChart); });
   });
 
   const itemSelect = document.getElementById('itemSelect');
