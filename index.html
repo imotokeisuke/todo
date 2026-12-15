@@ -610,6 +610,7 @@
   .quiz-choice{display:block;width:100%;text-align:left;margin-bottom:8px;padding:13px 14px;border-radius:12px;border:1.5px solid var(--line-strong);background:var(--paper);font-size:14.5px;font-family:inherit;cursor:pointer;}
   .quiz-choice.ok{border-color:var(--do);background:var(--do-bg);font-weight:700;}
   .quiz-choice.ng{border-color:var(--danger);background:var(--danger-bg);}
+  .quiz-blank.ok{background:var(--do-bg);border-bottom-color:var(--do);}
   .quiz-blank{background:var(--due-bg);border-bottom:2px solid var(--due);padding:0 6px;border-radius:4px;font-weight:700;}
   .stat-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px;}
   .stat-cell{background:var(--gray-bg);border-radius:12px;padding:10px 6px;text-align:center;}
@@ -766,12 +767,11 @@ function openItemPickerModal(opt){
   };
 }
 function openChartItemsModal(key){
-  const all = appData.items.map(it=>({ id: it.id, label: it.name, color: itemColor(it.id), tracking: !!it.achievementTracking }));
+  const all = appData.items.map(it=>({ id: it.id, label: it.name, color: itemColor(it.id) }));
   let options = all;
   let hint = '表示したいアイテムにチェックを入れてください。';
   if(key === 'achievement'){
-    options = all.filter(o=> o.tracking);
-    hint = '「達成度を集計する」をオンにしたアイテムが対象です。表示するアイテムを選んでください。';
+    hint = '達成度（期限が来たTOのうち、DOになった割合）を表示するアイテムを選んでください。';
   }else if(key === 'target'){
     options = all.concat([{ id: '__none__', label: 'アイテムなし（クイズなど）', color: 'var(--accent)' }]);
   }
@@ -1067,7 +1067,6 @@ function migrateData(){
   // 既存アイテムに復習リマインド設定・達成度集計設定を追加（既存データは維持）
   appData.items.forEach(it=>{
     if(typeof it.reviewReminder !== 'boolean') it.reviewReminder = false;
-    if(typeof it.achievementTracking !== 'boolean') it.achievementTracking = false;
   });
   // 既存のDO済みTOにdoneAt(完了日)を補完（既存データは維持）
   appData.todos.forEach(t=>{
@@ -1107,6 +1106,12 @@ function migrateData(){
   ['achievement','target','pie','bars'].forEach(k=>{
     if(!Array.isArray(appData.settings.chartItems[k])) appData.settings.chartItems[k] = (appData.settings.hiddenChartItemIds || []).slice();
   });
+  if(!appData.settings.achievementUnified){
+    const hid = new Set(appData.settings.chartItems.achievement);
+    appData.items.forEach(it=>{ if(it.achievementTracking !== true) hid.add(it.id); });
+    appData.settings.chartItems.achievement = Array.from(hid);
+    appData.settings.achievementUnified = true;
+  }
   if(!Array.isArray(appData.settings.quizExcludedItemIds)){
     const f = appData.settings.quizItemFilter;
     appData.settings.quizExcludedItemIds = (f && f !== 'all') ? appData.items.filter(i=> i.id !== f).map(i=> i.id) : [];
@@ -1564,13 +1569,13 @@ function renderTop(){
   const pieStats = appData.items.filter(it=> isShownIn('pie', it.id)).map(statFor);
   const barStats = appData.items.filter(it=> isShownIn('bars', it.id)).map(statFor);
 
-  // 達成度（「達成度を集計する」が有効なアイテムのみ。期限が今日までのTOが対象）
-  const achievementItems = appData.items.filter(it=> it.achievementTracking && isShownIn('achievement', it.id));
+  // 達成度（表示するアイテムを選んだもの。期限が今日までのTOが対象）
+  const achievementItems = appData.items.filter(it=> isShownIn('achievement', it.id));
   let achievementHtml;
   if(appData.items.length===0){
     achievementHtml = `<div class="empty-state"><div class="glyph">%</div>アイテムを作成すると、ここに達成度を表示できます</div>`;
   }else if(achievementItems.length===0){
-    achievementHtml = `<div class="empty-state"><div class="glyph">%</div>表示する達成度がありません。アイテムの編集で「達成度を集計する」をオンにするか、右上の「編集」で表示アイテムを選んでください</div>`;
+    achievementHtml = `<div class="empty-state"><div class="glyph">%</div>表示する達成度がありません。右上の「編集」で表示するアイテムを選んでください</div>`;
   }else{
     achievementHtml = achievementItems.map(it=>{
       const due = appData.todos.filter(t=>t.itemId===it.id && t.deadline && t.deadline<=today);
@@ -1940,12 +1945,6 @@ function openItemModal(itemId){
     </label>
     <p class="checkbox-hint">DOにした日から3日目（2日後）に「復習」ステータスで表示します。学習系のアイテムにおすすめです。</p>
 
-    <label class="checkbox-row">
-      <input type="checkbox" id="newItemAchievement" ${item&&item.achievementTracking?'checked':''}>
-      達成度を集計する
-    </label>
-    <p class="checkbox-hint">期限が来たTOのうち、DOになった割合をTOP画面に表示します。</p>
-
     <div class="btn-row">
       <button class="btn btn-outline" id="modalCancel">キャンセル</button>
       <button class="btn btn-primary" id="modalSaveItem">${isEdit ? '保存する' : '作成する'}</button>
@@ -1958,16 +1957,14 @@ function openItemModal(itemId){
   document.getElementById('modalSaveItem').onclick = async ()=>{
     const name = document.getElementById('newItemName').value.trim();
     const reviewReminder = document.getElementById('newItemReminder').checked;
-    const achievementTracking = document.getElementById('newItemAchievement').checked;
     const color = document.getElementById('newItemColor').value;
     if(!name){ alert('アイテム名を入力してください'); return; }
     if(isEdit){
       item.name = name;
       item.reviewReminder = reviewReminder;
-      item.achievementTracking = achievementTracking;
       item.color = color;
     }else{
-      appData.items.push({ id: uid(), name, reviewReminder, achievementTracking, color, createdAt: Date.now() });
+      appData.items.push({ id: uid(), name, reviewReminder, color, createdAt: Date.now() });
     }
     await saveData();
     closeModal();
@@ -2285,29 +2282,69 @@ async function fetchRssItems(feedUrl){
     const r = await fetchWithTimeout('https://api.allorigins.win/raw?url=' + encodeURIComponent(feedUrl), {}, 15000);
     if(r.ok){
       const xml = new DOMParser().parseFromString(await r.text(), 'text/xml');
-      const out = Array.prototype.map.call(xml.querySelectorAll('item'), it=>({
-        title: stripHtml((it.querySelector('title') || {}).textContent),
-        link: ((it.querySelector('link') || {}).textContent || '').trim(),
-        desc: stripHtml((it.querySelector('description') || {}).textContent)
-      })).filter(x=> x.title && x.link);
+      const out = Array.prototype.map.call(xml.querySelectorAll('item, entry'), it=>{
+        const l = it.querySelector('link');
+        const d = it.querySelector('description') || it.querySelector('summary') || it.querySelector('content');
+        return {
+          title: stripHtml((it.querySelector('title') || {}).textContent),
+          link: ((l && (l.getAttribute('href') || l.textContent)) || '').trim(),
+          desc: stripHtml((d || {}).textContent)
+        };
+      }).filter(x=> x.title && x.link);
       if(out.length) return { via: 'allorigins', items: out };
     }
   }catch(e){}
   return { via: '', items: [] };
 }
+const YAHOO_GENRES = [['主要','top-picks'],['国内','domestic'],['国際','world'],['経済','business'],['エンタメ','entertainment'],['スポーツ','sports'],['IT','it'],['科学','science'],['ライフ','life'],['地域','local']];
+// Yahoo!ニュースの「ページ」のURL（/categories/xxx, /topics/xxx）を、RSSのURLに変換する
+function normalizeFeedUrl(url){
+  try{
+    const u = new URL(url);
+    if(u.hostname === 'news.yahoo.co.jp'){
+      const m = u.pathname.match(/^\/(?:categories|topics)\/([a-z-]+)\/?$/);
+      if(m) return 'https://news.yahoo.co.jp/rss/topics/' + (m[1] === 'top' ? 'top-picks' : m[1]) + '.xml';
+      if(u.pathname === '/' || u.pathname === '') return 'https://news.yahoo.co.jp/rss/topics/top-picks.xml';
+    }
+  }catch(e){}
+  return url;
+}
+function looksLikeFeedUrl(url){ return /(rss|feed|atom|\.xml|\.rdf)/i.test(url); }
+// WebページのHTMLから、RSSの自動検出用タグ（<link rel="alternate" type="application/rss+xml">）を探す
+async function discoverFeedUrl(pageUrl){
+  try{
+    const r = await fetchWithTimeout('https://api.allorigins.win/raw?url=' + encodeURIComponent(pageUrl), {}, 15000);
+    if(!r.ok) return '';
+    const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
+    const link = doc.querySelector('link[rel="alternate"][type*="rss"], link[rel="alternate"][type*="atom"]');
+    if(link && link.getAttribute('href')) return new URL(link.getAttribute('href'), pageUrl).href;
+  }catch(e){}
+  return '';
+}
 // 配信元から取得。ユーザーが設定したURLで取得できない場合、別の配信元へ「黙って」切り替えない
 // （初期設定のURLのままの場合に限り、予備のNHK等を試す）
 async function fetchSourceNews(src){
+  const baseUrl = normalizeFeedUrl(src.url);
   const def = DEFAULT_NEWS_SOURCES.find(d=> d.id === src.id);
-  const urls = [src.url];
-  if(def && src.url === def.url) def.fallback.forEach(u=> urls.push(u));
+  const isDefault = !!def && src.url === def.url;
+  const urls = [baseUrl];
+  if(isDefault) def.fallback.forEach(u=> urls.push(u));
   const tried = [];
   for(const u of urls){
     tried.push(u);
     const res = await fetchRssItems(u);
-    if(res.items.length) return { items: res.items, usedUrl: u, via: res.via, tried: tried, fellBack: u !== src.url };
+    if(res.items.length) return { items: res.items, usedUrl: u, via: res.via, tried: tried, fellBack: u !== baseUrl, discovered: false, looksLikePage: false };
   }
-  return { items: [], usedUrl: '', via: '', tried: tried, fellBack: false };
+  // 入力されたのがRSSではなくWebページだった場合：ページ内のRSSを自動検出して試す
+  if(!isDefault){
+    const found = await discoverFeedUrl(baseUrl);
+    if(found && found !== baseUrl){
+      tried.push(found);
+      const res = await fetchRssItems(found);
+      if(res.items.length) return { items: res.items, usedUrl: found, via: res.via, tried: tried, fellBack: false, discovered: true, looksLikePage: false };
+    }
+  }
+  return { items: [], usedUrl: '', via: '', tried: tried, fellBack: false, discovered: false, looksLikePage: !looksLikeFeedUrl(baseUrl) };
 }
 function pickNewsSource(dateStr){
   const all = appData.settings.news.sources.filter(x=> x.name && x.url);
@@ -2330,7 +2367,7 @@ function newsMemoTemplate(desc, summaryBlock, feedUrl){
 function getOrCreateNewsItem(){
   let item = appData.items.find(i=> i.id === 'item-news') || appData.items.find(i=> i.name === 'ニュース');
   if(!item){
-    item = { id: 'item-news', name: 'ニュース', reviewReminder: true, achievementTracking: true, color: '#3A8CA0', createdAt: Date.now() };
+    item = { id: 'item-news', name: 'ニュース', reviewReminder: true, color: '#3A8CA0', createdAt: Date.now() };
     appData.items.push(item);
   }
   return item;
@@ -2339,11 +2376,12 @@ function getOrCreateNewsItem(){
 async function fillNewsTodo(todo, src, overwrite){
   if(!overwrite && todo.url) return { ok: true, usedUrl: '', via: '', tried: [], fellBack: false };
   const res = await fetchSourceNews(src);
-  if(!res.items.length) return { ok: false, usedUrl: '', via: '', tried: res.tried, fellBack: false };
+  if(!res.items.length) return { ok: false, usedUrl: '', via: '', tried: res.tried, fellBack: false, looksLikePage: res.looksLikePage };
   const used = new Set(appData.todos.filter(t=>t.id !== todo.id).map(t=>t.url).filter(Boolean));
   const pick = res.items.find(i=> i.link && !used.has(i.link)) || res.items[0];
   let page = null;
   try{ page = await fetchPageText(pick.link); }catch(e){}
+  if(res.discovered) src.url = res.usedUrl; // 自動検出したRSSを、設定のURLとして保存する
   todo.newsCategory = src.name;
   todo.newsSourceId = src.id;
   todo.title = ('【' + src.name + '】' + pick.title).slice(0, 60);
@@ -2351,7 +2389,7 @@ async function fillNewsTodo(todo, src, overwrite){
   todo.memo = newsMemoTemplate(pick.desc, page ? buildSummaryBlock(page) : '', res.usedUrl);
   await saveData();
   render();
-  return { ok: true, usedUrl: res.usedUrl, via: res.via, tried: res.tried, fellBack: res.fellBack };
+  return { ok: true, usedUrl: res.usedUrl, via: res.via, tried: res.tried, fellBack: res.fellBack, discovered: res.discovered };
 }
 // 今日のニュースTOを作成。force=true なら設定に関わらず作成/取得し直す（sourceId で配信元を指定可）
 // 戻り値: null（何もしなかった）または fillNewsTodo の結果
@@ -2381,8 +2419,17 @@ async function ensureTodayNews(force, sourceId){
 }
 function describeNewsResult(res){
   if(!res) return '';
-  if(res.ok) return '取得できました。取得元：' + res.usedUrl + (res.via ? '（' + res.via + ' 経由）' : '') + (res.fellBack ? '　※設定のURLからは取得できず、予備の配信元を使いました' : '');
-  return '取得できませんでした。試したURL：' + res.tried.join(' ／ ') + '。設定したURLから取得できない場合、別の配信元へは切り替えていません。URLが正しいRSS（XML）か、通信環境をご確認ください。';
+  if(res.ok){
+    let m = '取得できました。取得元：' + res.usedUrl + (res.via ? '（' + res.via + ' 経由）' : '');
+    if(res.discovered) m += '　※入力されたのはWebページのURLだったため、ページ内のRSSを自動検出し、設定のURLをそのRSSに置き換えました。';
+    if(res.fellBack) m += '　※設定のURLからは取得できず、予備の配信元を使いました。';
+    return m;
+  }
+  let m = '取得できませんでした。試したURL：' + res.tried.join(' ／ ') + '。設定したURLから取得できない場合、別の配信元へは切り替えていません。';
+  m += res.looksLikePage
+    ? 'このURLはニュースサイトの「ページ」のようです。ページのURLではなく、RSS（フィード）のURLを入力してください。例）Yahoo!ニュース経済：https://news.yahoo.co.jp/rss/topics/business.xml'
+    : 'URLが正しいRSS（XML）か、通信環境をご確認ください。';
+  return m;
 }
 function openNewsSettingsModal(){
   const cfg = appData.settings.news;
@@ -2398,7 +2445,11 @@ function openNewsSettingsModal(){
     <p class="field-label" style="margin-top:14px;">ニュースの配信元（ジャンルとRSSのURL）</p>
     <div id="srcList"></div>
     <div class="btn-row" style="margin-top:8px;"><button type="button" class="btn btn-outline btn-sm btn-block" id="btnAddSource">＋ 配信元を追加（例：建築）</button></div>
-    <p class="checkbox-hint">「出題する」にチェックした配信元から日替わりで選びます。URLはRSS（またはAtom）のフィードのURLを入力してください。取得は中継サービス経由のため、取得できない配信元もあります。</p>
+    <select id="yahooQuickAdd" style="margin-top:8px;">
+      <option value="">＋ Yahoo!ニュースのジャンルをかんたん追加…</option>
+      ${YAHOO_GENRES.map(g=>`<option value="${g[1]}">Yahoo!ニュース ${g[0]}</option>`).join('')}
+    </select>
+    <p class="checkbox-hint">「出題する」にチェックした配信元から日替わりで選びます。URLは、ニュースサイトの<b>ページ</b>ではなく<b>RSS（フィード）</b>のURLを入力します（例：https://news.yahoo.co.jp/rss/topics/business.xml）。Yahoo!ニュースのページURL（…/categories/business）を入れた場合は、自動でRSSのURLに変換します。取得は中継サービス経由のため、取得できない配信元もあります。</p>
     <p class="field-label" style="margin-top:12px;">今すぐ取得する</p>
     <select id="newsNowSource"></select>
     <div class="btn-row"><button type="button" class="btn btn-outline btn-block" id="btnNewsNow">今日のニュースを今すぐ取得する</button></div>
@@ -2438,6 +2489,15 @@ function openNewsSettingsModal(){
     sel.innerHTML = draft.filter(x=> x.name && x.url).map(x=>`<option value="${escapeHtml(x.id)}" ${todayPick && todayPick.id === x.id ? 'selected' : ''}>${escapeHtml(x.name)}</option>`).join('');
   };
   drawRows();
+  document.getElementById('yahooQuickAdd').onchange = (e)=>{
+    const v = e.target.value;
+    if(!v) return;
+    const g = YAHOO_GENRES.find(x=> x[1] === v);
+    readRows();
+    draft.push({ id: 'src-' + uid(), name: 'Yahoo ' + g[0], url: 'https://news.yahoo.co.jp/rss/topics/' + v + '.xml', enabled: true });
+    drawRows();
+    e.target.value = '';
+  };
   document.getElementById('btnAddSource').onclick = ()=>{
     readRows();
     draft.push({ id: 'src-' + uid(), name: '', url: '', enabled: true });
@@ -2445,6 +2505,7 @@ function openNewsSettingsModal(){
     const names = content.querySelectorAll('[data-src-name]');
     if(names.length) names[names.length - 1].focus();
   };
+  let lastNotes = [];
   // 入力内容を検証して設定に反映（NGなら null）
   const applyForm = ()=>{
     readRows();
@@ -2454,6 +2515,12 @@ function openNewsSettingsModal(){
       if(!/^https?:\/\//i.test(x.url)){ alert('「' + x.name + '」のURLは https:// から始まるRSSのURLを入力してください'); return null; }
     }
     if(filled.length === 0){ alert('配信元を1つ以上登録してください'); return null; }
+    lastNotes = [];
+    filled.forEach(x=>{
+      const n = normalizeFeedUrl(x.url);
+      if(n !== x.url){ lastNotes.push('「' + x.name + '」のURLをYahoo!ニュースのRSSのURLに変換しました：' + n); x.url = n; }
+    });
+    if(lastNotes.length){ draft = filled; drawRows(); }
     const old = cfg.sources;
     cfg.enabled = document.getElementById('newsEnabled').checked;
     cfg.sources = filled;
@@ -2463,6 +2530,7 @@ function openNewsSettingsModal(){
     const old = applyForm();
     if(!old) return;
     await saveData();
+    if(lastNotes.length) alert(lastNotes.join('\n'));
     // 今日のニュースの配信元URLを変更した場合は、取り直すか確認する
     const todayTodo = appData.todos.find(t=> t.id === 'news-' + todayStr());
     let refetchId = null;
@@ -2481,13 +2549,16 @@ function openNewsSettingsModal(){
   document.getElementById('btnNewsNow').onclick = async ()=>{
     const st = document.getElementById('newsStatus');
     const sel = document.getElementById('newsNowSource');
+    const wanted = sel.value;
     const old = applyForm();
     if(!old) return;
+    sel.value = wanted;
     if(!sel.value){ st.textContent = '配信元を選んでください'; return; }
     await saveData();
-    st.textContent = '取得中…（20〜40秒ほどかかることがあります）';
+    const prefix = lastNotes.length ? lastNotes.join('　') + '　' : '';
+    st.textContent = prefix + '取得中…（20〜40秒ほどかかることがあります）';
     const res = await ensureTodayNews(true, sel.value);
-    st.textContent = describeNewsResult(res);
+    st.textContent = prefix + describeNewsResult(res);
   };
 }
 
@@ -2511,12 +2582,36 @@ function quizTokenType(tok){
   if(/^[ァ-ヶー]/.test(tok)) return 'kata';
   return 'kanji';
 }
+// クイズ表示用：メモの全文（ひな形の空の問いかけや取得元URLなどは除く）
+function memoDisplayText(todo){
+  const keep = [];
+  (todo.memo || '').split('\n').forEach(raw=>{
+    const line = raw.replace(/\s+$/, '');
+    const t = line.trim();
+    if(/^【取得元】/.test(t)) return;
+    if(/^・(何が起きた|なぜ起きた|誰に|今後の注目点)/.test(t)) return;
+    if(/^https?:\/\/\S+$/.test(t)) return;
+    keep.push(line);
+  });
+  // 中身のない見出し（直後が別の見出し・末尾）を除く
+  const out = [];
+  keep.forEach((line, i)=>{
+    if(/^【.*】$/.test(line.trim())){
+      let j = i + 1;
+      while(j < keep.length && keep[j].trim() === '') j++;
+      if(j >= keep.length || /^【.*】$/.test(keep[j].trim())) return;
+    }
+    out.push(line);
+  });
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
 function memoSentences(todo){
   const out = [];
   (todo.memo || '').split('\n').forEach(line=>{
     line = line.trim();
     if(!line) return;
     if(/^【.*】$/.test(line)) return;
+    if(/^【取得元】/.test(line) || /https?:\/\//.test(line)) return;
     if(/^・(何が起きた|なぜ起きた|誰に|今後の注目点)/.test(line)) return;
     line = line.replace(/^[・\-\*]\s*/, '');
     line.replace(/([。！？!?])/g, '$1\n').split('\n').forEach(x=>{
@@ -2540,17 +2635,24 @@ function buildQuizQuestions(n, excludedIds, mode){
   });
   const clozes = [];
   const perTodo = {};
+  const fullCache = {};
   shuffleArr(sentences).forEach(o=>{
     if((perTodo[o.t.id] || 0) >= 2) return;
     const toks = (o.sn.match(QUIZ_TOKEN_RE) || []).filter(tok=> tok.length >= 2);
     if(toks.length === 0) return;
+    const full = fullCache[o.t.id] || (fullCache[o.t.id] = memoDisplayText(o.t));
+    const fullTokens = new Set(full.match(QUIZ_TOKEN_RE) || []);
     const answer = shuffleArr(toks)[0];
     const type = quizTokenType(answer);
-    const distractors = shuffleArr(Array.from(tokenBank[type]).filter(x=> x !== answer && o.sn.indexOf(x) < 0)).slice(0, 3);
+    // 選択肢は、表示する文章の中に出てこない言葉から選ぶ（消去法で解けないように）
+    const distractors = shuffleArr(Array.from(tokenBank[type]).filter(x=> x !== answer && !fullTokens.has(x))).slice(0, 3);
     if(distractors.length < 2) return;
-    const idx = o.sn.indexOf(answer);
+    let blanks = 0;
+    // 文章はすべて表示し、答えと同じ言葉はすべて伏せ字にする（別の箇所から答えが分からないように）
+    const text = full.replace(QUIZ_TOKEN_RE, tok=>{ if(tok === answer){ blanks++; return ''; } return tok; });
+    if(blanks === 0) return;
     clozes.push({
-      type: 'cloze', before: o.sn.slice(0, idx), after: o.sn.slice(idx + answer.length),
+      type: 'cloze', text: text, blanks: blanks,
       answer: answer, choices: shuffleArr([answer].concat(distractors)), source: src(o.t)
     });
     perTodo[o.t.id] = (perTodo[o.t.id] || 0) + 1;
@@ -2702,7 +2804,8 @@ function renderQuizSession(){
       return `<button class="${cls}" data-quiz-choice="${i}" ${answered ? 'disabled' : ''}>${escapeHtml(c)}</button>`;
     }).join('');
     return `<div class="card">${head}
-      <div class="quiz-q">${escapeHtml(cur.before)}<span class="quiz-blank">${answered ? escapeHtml(cur.answer) : '＿＿＿＿'}</span>${escapeHtml(cur.after)}</div>
+      <p class="field-hint" style="margin:0 0 6px;">文章の「＿＿＿＿」に入る言葉を選んでください${cur.blanks > 1 ? '（同じ言葉は' + cur.blanks + 'か所すべて伏せています）' : ''}</p>
+      <div class="quiz-q" style="white-space:pre-wrap;">${escapeHtml(cur.text).split('\uE000').join(answered ? '<span class="quiz-blank ok">' + escapeHtml(cur.answer) + '</span>' : '<span class="quiz-blank">＿＿＿＿</span>')}</div>
       ${choices}
       ${answered ? `<p class="sync-status-line" style="margin-top:8px;">${q.chosen === cur.answer ? '⭕ 正解！' : '❌ 不正解（正解：' + escapeHtml(cur.answer) + '）'}</p>${srcLine}
         <button class="btn btn-primary btn-block" id="btnQuizNext">${q.index + 1 >= q.questions.length ? '結果を見る' : '次へ'}</button>` : ''}
